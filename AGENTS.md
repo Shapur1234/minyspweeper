@@ -8,18 +8,19 @@ Heavily typed, clean, mostly functional Rust.
 - `[lints.clippy] pedantic = "warn"`, must pass `clippy --all-targets -- -D warnings`. Allow lints only on the specific item, never crate-wide.
 - `.rustfmt.toml`: `max_width = 120`, `group_imports = "StdExternalCrate"`.
 - `flake.nix` (crane + rust-overlay) with checks for build/tests, clippy, fmt and audit, plus a dev shell.
-- Few, well-known dependencies (`clap` derive, `thiserror`, ...). Add more only when they clearly pay off.
+- Few, well-known dependencies (`clap` derive, `thiserror`, `nutype`, `bon`, ...). Add more only when they clearly pay off.
 - Do not enable default features, check your using uptodate bersions.
 - Declare all dependencies and their versions in the root `Cargo.toml` under `[workspace.dependencies]`; member crates must reference them via `workspace = true`.
 
 ## Types
 
 - Make illegal states unrepresentable. Model data with enums using struct-like variants (`Application { left, right }`).
-- Newtypes for domain values; `nutype` when they need validation. Validate once at the boundary, then trust the types.
+- Newtypes for domain values; use `nutype` whenever they need validation (ranges, bounds, invariants) instead of hand-rolled validation wrappers. Validate once at the boundary, then trust the types.
+- Use `bon` (`#[bon::bon]` / `#[derive(bon::Builder)]`) for config structs and multi-parameter constructors instead of hand-written builders or long positional argument lists.
 - Use conversion traits (`From`, `TryFrom` with a typed error, `Display`) instead of ad-hoc functions.
 - Derive generously (`Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash`). Prefer `BTreeMap`/`BTreeSet` for deterministic output.
 - Name long trait bounds with aliases. Use `Cow<'static, str>` to avoid allocating static strings.
-- `const fn` where possible; build static tables at compile time instead of at runtime.
+- Make whatever possible `const` (`const fn`, `const` trait impls via `const_trait_impl`/`const_ops`/`const_convert`, `nutype` `const_fn`, and compile-time tables/constants instead of runtime initialization).
 
 ## Style
 

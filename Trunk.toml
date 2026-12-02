@@ -1,5 +1,6 @@
 [build]
 target = "minysweeper_gui/index.html"
 dist = "minysweeper_gui/dist"
+public_url = "./"
 offline = true
 locked = true

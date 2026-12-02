@@ -15,216 +15,324 @@
     };
   };
 
-  outputs = { self, nixpkgs, crane, flake-utils, rust-overlay, advisory-db, ... }: flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (
-    system:
-    let
-      pkgs = import nixpkgs {
-        inherit system;
-        overlays = [ (import rust-overlay) ];
-      };
-      inherit (pkgs) lib;
+  outputs = { self, nixpkgs, crane, flake-utils, rust-overlay, advisory-db, ... }:
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (system:
+      let
+        mkPkgs =
+          { extraOverlays ? [ ], ... }@args:
+          import nixpkgs (
+            {
+              localSystem = system;
+              overlays = [ (import rust-overlay) ] ++ extraOverlays;
+            }
+            // builtins.removeAttrs args [ "extraOverlays" ]
+          );
 
-      rustToolchainFor = p: p.rust-bin.selectLatestNightlyWith (toolchain: toolchain.default.override {
-        extensions = [ "rust-analyzer" "rust-src" ];
-        targets = [ "wasm32-unknown-unknown" ];
-      }
-      );
-      rustToolchain = rustToolchainFor pkgs;
+        pkgs = mkPkgs { };
+        inherit (pkgs) lib;
 
-      craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchainFor;
-
-      cargoLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
-      wasmBindgenCli =
-        let
-          wasmBindgenVersion = (lib.findFirst (pkg: pkg.name == "wasm-bindgen") (throw "wasm-bindgen missing from Cargo.lock") cargoLock.package).version;
-          wasmBindgenAttr = "wasm-bindgen-cli_${lib.replaceStrings [ "." ] [ "_" ] wasmBindgenVersion}";
-        in
-          pkgs.${wasmBindgenAttr} or (throw "${wasmBindgenAttr} is not available in nixpkgs for Cargo.lock wasm-bindgen ${wasmBindgenVersion}");
-
-      unfilteredRoot = ./.;
-      src = lib.fileset.toSource {
-        root = ./.;
-        fileset = lib.fileset.unions [
-          (craneLib.fileset.commonCargoSources unfilteredRoot)
-          (lib.fileset.maybeMissing ./.cargo)
-          (lib.fileset.maybeMissing ./.rustfmt.toml)
-          (lib.fileset.maybeMissing ./Trunk.toml)
-          ./minysweeper_gui/index.html
-        ];
-      };
-
-      cargoVendorDir = craneLib.vendorMultipleCargoDeps {
-        inherit (craneLib.findCargoFiles src) cargoConfigs;
-        cargoLockList = [
-          ./Cargo.lock
-          "${rustToolchain.passthru.availableComponents.rust-src}/lib/rustlib/src/rust/library/Cargo.lock"
-        ];
-      };
-
-      nativeTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
-
-      nativeRuntimeLibs = with pkgs; [
-        wayland
-        libxkbcommon
-        vulkan-loader
-      ];
-
-      commonNativeArgs = {
-        inherit src cargoVendorDir;
-        strictDeps = true;
-        cargoExtraArgs = "--workspace";
-        CARGO_BUILD_TARGET = nativeTarget;
-        buildInputs = nativeRuntimeLibs;
-        nativeBuildInputs = [ pkgs.pkg-config ];
-      };
-
-      nativeReleaseArgs = commonNativeArgs // {
+        cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+        cargoLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
         pname = "minysweeper";
-        version = "0.1.0";
-        CARGO_PROFILE_RELEASE_STRIP = "symbols";
-        nativeBuildInputs = commonNativeArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
-      };
+        guiPname = "minysweeper_gui";
+        inherit (cargoToml.workspace.package) version;
+        wasmTarget = "wasm32-unknown-unknown";
+        nativeTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+        clippyExtraArgs = "--all-targets -- --deny warnings";
 
-      cargoArtifacts = craneLib.buildDepsOnly (
-        nativeReleaseArgs
-        // {
-          doCheck = false;
-        }
-      );
+        mkToolchain = { extensions ? [ "rust-src" ], targets, }:
+          p: p.rust-bin.selectLatestNightlyWith (
+            toolchain: toolchain.default.override {
+              inherit extensions targets;
+            }
+          );
 
-      minysweeperGuiNative = craneLib.buildPackage (
-        nativeReleaseArgs
-        // {
-          pname = "minysweeper_gui";
-          inherit cargoArtifacts;
-          doCheck = false;
-          postInstall = ''
-            wrapProgram "$out/bin/minysweeper_gui" \
-              --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath nativeRuntimeLibs}"
-          '';
-          meta.description = "Minysweeper native Wayland GUI";
-        }
-      );
+        mkCrane =
+          targetPkgs: toolchain:
+          (crane.mkLib targetPkgs).overrideScope (
+            _final: _prev: {
+              cargo = toolchain;
+              clippy = toolchain;
+              rustc = toolchain;
+              rustfmt = toolchain;
+            }
+          );
 
-      nativeDevArgs = commonNativeArgs // {
-        pname = "minysweeper";
-        version = "0.1.0";
-        CARGO_PROFILE = "";
-      };
-
-      cargoArtifactsDev = craneLib.buildDepsOnly nativeDevArgs;
-
-      wasmArgs = {
-        inherit src cargoVendorDir;
-        strictDeps = true;
-        pname = "minysweeper-gui-wasm";
-        version = "0.1.0";
-        cargoExtraArgs = "--package=minysweeper_gui";
-        CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
-      };
-
-      cargoArtifactsWasm = craneLib.buildDepsOnly (
-        wasmArgs
-        // {
-          doCheck = false;
-        }
-      );
-
-      minysweeperGuiWeb = craneLib.buildTrunkPackage (
-        wasmArgs
-        // {
-          pname = "minysweeper-gui-web";
-          cargoArtifacts = cargoArtifactsWasm;
-          trunkIndexPath = "./minysweeper_gui/index.html";
-          wasm-bindgen-cli = wasmBindgenCli;
-        }
-      );
-
-      serveWeb = pkgs.writeShellApplication {
-        name = "minysweeper-web";
-        runtimeInputs = [ pkgs.miniserve ];
-        text = ''
-          exec miniserve "${minysweeperGuiWeb}" --index index.html "$@"
-        '';
-        meta.description = "Serve the Minysweeper WebAssembly GUI locally";
-      };
-    in
-    {
-      checks = {
-        minysweeper-native = minysweeperGuiNative;
-        minysweeper-web = minysweeperGuiWeb;
-
-        minysweeper-test = craneLib.cargoTest (
-          nativeDevArgs
-          // {
-            cargoArtifacts = cargoArtifactsDev;
+        rustToolchain = mkToolchain
+          {
+            extensions = [
+              "rust-analyzer"
+              "rust-src"
+            ];
+            targets = [
+              nativeTarget
+              wasmTarget
+            ];
           }
-        );
+          pkgs;
 
-        minysweeper-clippy = craneLib.cargoClippy (
-          nativeDevArgs
-          // {
-            cargoArtifacts = cargoArtifactsDev;
-            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-          }
-        );
+        craneLib = mkCrane pkgs rustToolchain;
 
-        minysweeper-clippy-wasm = craneLib.cargoClippy (
+        wasmBindgenCli =
+          let
+            wasmBindgenVersion = (lib.findFirst (pkg: pkg.name == "wasm-bindgen") (throw "wasm-bindgen missing from Cargo.lock") cargoLock.package).version;
+            wasmBindgenAttr = "wasm-bindgen-cli_${lib.replaceStrings [ "." ] [ "_" ] wasmBindgenVersion}";
+          in
+            pkgs.${wasmBindgenAttr} or (throw "${wasmBindgenAttr} is not available in nixpkgs for Cargo.lock wasm-bindgen ${wasmBindgenVersion}");
+
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            (craneLib.fileset.commonCargoSources ./.)
+            (lib.fileset.maybeMissing ./.cargo)
+            (lib.fileset.maybeMissing ./.rustfmt.toml)
+            (lib.fileset.maybeMissing ./Trunk.toml)
+            ./minysweeper_gui/index.html
+          ];
+        };
+
+        cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+          inherit (craneLib.findCargoFiles src) cargoConfigs;
+          cargoLockList = [
+            ./Cargo.lock
+            "${rustToolchain.passthru.availableComponents.rust-src}/lib/rustlib/src/rust/library/Cargo.lock"
+          ];
+        };
+
+        commonBaseArgs = {
+          inherit src cargoVendorDir version;
+          strictDeps = true;
+        };
+
+        linuxRuntimeLibsFor = p: with p; [
+          wayland
+          libxkbcommon
+          vulkan-loader
+        ];
+
+        platformDepsFor =
+          p:
+          let
+            platform = p.stdenv.hostPlatform;
+            linuxRuntimeLibs = linuxRuntimeLibsFor p;
+          in
+          {
+            nativeBuildInputs = lib.optionals platform.isLinux [
+              p.pkgsBuildHost.pkg-config
+              p.pkgsBuildHost.patchelf
+            ];
+            buildInputs = lib.optionals platform.isLinux linuxRuntimeLibs
+              ++ lib.optionals platform.isMinGW [ p.windows.pthreads ]
+              ++ lib.optionals platform.isDarwin [ p.apple-sdk ];
+            postFixup = lib.optionalString platform.isLinux ''
+              patchelf --add-rpath "${lib.makeLibraryPath linuxRuntimeLibs}" "$out/bin/${guiPname}"
+            '';
+          };
+
+        mkGuiFrom = { targetPkgs, targetCraneLib, description, extraCargoArgs ? { }, }:
+          let
+            targetDeps = platformDepsFor targetPkgs;
+            commonArgs =
+              commonBaseArgs
+              // {
+                pname = guiPname;
+                cargoExtraArgs = "--package=${guiPname}";
+                CARGO_BUILD_TARGET = targetPkgs.stdenv.hostPlatform.rust.rustcTarget;
+                CARGO_PROFILE_RELEASE_STRIP = "symbols";
+                doCheck = false;
+                inherit (targetDeps) buildInputs nativeBuildInputs;
+              }
+              // extraCargoArgs;
+            artifacts = targetCraneLib.buildDepsOnly commonArgs;
+          in
+          targetCraneLib.buildPackage (
+            commonArgs
+            // {
+              cargoArtifacts = artifacts;
+              inherit (targetDeps) postFixup;
+              meta.description = description;
+            }
+          );
+
+        mkCrossGui = { crossSystem, extraOverlays ? [ ], description, ... }:
+          let
+            targetPkgs = mkPkgs {
+              inherit crossSystem extraOverlays;
+            };
+            rustTarget = targetPkgs.stdenv.hostPlatform.rust.rustcTarget;
+            targetToolchain = mkToolchain { targets = [ rustTarget ]; } pkgs;
+          in
+          mkGuiFrom {
+            inherit targetPkgs description;
+            targetCraneLib = mkCrane targetPkgs targetToolchain;
+          };
+
+        nativePlatformDeps = platformDepsFor pkgs;
+        nativeRuntimeLibs = lib.optionals pkgs.stdenv.hostPlatform.isLinux (linuxRuntimeLibsFor pkgs);
+
+        nativeDevArgs = commonBaseArgs // {
+          inherit pname;
+          cargoExtraArgs = "--workspace";
+          CARGO_BUILD_TARGET = nativeTarget;
+          CARGO_PROFILE = "";
+          inherit (nativePlatformDeps) buildInputs nativeBuildInputs;
+        };
+
+        cargoArtifactsDev = craneLib.buildDepsOnly nativeDevArgs;
+
+        minysweeperGuiNative = mkGuiFrom {
+          targetPkgs = pkgs;
+          targetCraneLib = craneLib;
+          description = "Minysweeper native GUI";
+        };
+
+        targetConfigs = {
+          linux-x86_64 = {
+            nativeOn = "x86_64-linux";
+            crossSystem = "x86_64-linux";
+            description = "Minysweeper Linux x86_64 GUI";
+          };
+          linux-aarch64 = {
+            nativeOn = "aarch64-linux";
+            crossSystem = "aarch64-linux";
+            description = "Minysweeper Linux aarch64 GUI";
+          };
+          windows-x86_64 = {
+            crossSystem = lib.systems.examples.mingw-msvcrt-x86_64;
+            description = "Minysweeper Windows x86_64 GUI";
+          };
+          windows-aarch64 = {
+            crossSystem = lib.systems.examples.mingw-ucrt-aarch64;
+            # nixpkgs' llvm-windres for aarch64-w64-mingw32 misses mingw_w64_headers on winpthreads' RC step
+            extraOverlays = [
+              (
+                _final: prev: {
+                  windows = prev.windows // {
+                    pthreads = prev.windows.pthreads.overrideAttrs (old: {
+                      makeFlags = (old.makeFlags or [ ]) ++ [
+                        "RCFLAGS=-I${prev.windows.mingw_w64_headers}/include"
+                      ];
+                    });
+                  };
+                }
+              )
+            ];
+            description = "Minysweeper Windows aarch64 GUI";
+          };
+          darwin-aarch64 = {
+            nativeOn = "aarch64-darwin";
+            crossSystem = "aarch64-darwin";
+            # nixpkgs' apple-sdk/libsbuf fails to build when cross-compiled from Linux
+            darwinOnly = true;
+            description = "Minysweeper macOS aarch64 GUI";
+          };
+        };
+
+        crossPackages = lib.mapAttrs (_: cfg: if (cfg.nativeOn or null) == system then minysweeperGuiNative else mkCrossGui cfg)
+          (lib.filterAttrs (_: cfg: !(cfg.darwinOnly or false) || pkgs.stdenv.hostPlatform.isDarwin) targetConfigs);
+
+        wasmArgs = commonBaseArgs // {
+          pname = "${pname}-gui-wasm";
+          cargoExtraArgs = "--package=${guiPname}";
+          CARGO_BUILD_TARGET = wasmTarget;
+        };
+
+        cargoArtifactsWasm = craneLib.buildDepsOnly (
           wasmArgs
           // {
-            cargoArtifacts = cargoArtifactsWasm;
-            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            doCheck = false;
           }
         );
 
-        minysweeper-fmt = craneLib.cargoFmt {
-          pname = "minysweeper";
-          version = "0.1.0";
-          inherit src;
+        minysweeperGuiWeb = craneLib.buildTrunkPackage (
+          wasmArgs
+          // {
+            pname = "${pname}-gui-web";
+            cargoArtifacts = cargoArtifactsWasm;
+            trunkIndexPath = "./minysweeper_gui/index.html";
+            wasm-bindgen-cli = wasmBindgenCli;
+          }
+        );
+
+        serveWeb = pkgs.writeShellApplication {
+          name = "${pname}-web";
+          runtimeInputs = [ pkgs.miniserve ];
+          text = ''
+            exec miniserve "${minysweeperGuiWeb}" --index index.html "$@"
+          '';
+          meta.description = "Serve the Minysweeper WebAssembly GUI locally";
         };
 
-        minysweeper-audit = craneLib.cargoAudit {
-          pname = "minysweeper";
-          version = "0.1.0";
-          inherit src advisory-db;
+        mkApp = drv: (flake-utils.lib.mkApp { inherit drv; }) // { inherit (drv) meta; };
+      in
+      {
+        checks = {
+          minysweeper-native = minysweeperGuiNative;
+          minysweeper-web = minysweeperGuiWeb;
+
+          minysweeper-test = craneLib.cargoTest (
+            nativeDevArgs
+            // {
+              cargoArtifacts = cargoArtifactsDev;
+            }
+          );
+
+          minysweeper-clippy = craneLib.cargoClippy (
+            nativeDevArgs
+            // {
+              cargoArtifacts = cargoArtifactsDev;
+              cargoClippyExtraArgs = clippyExtraArgs;
+            }
+          );
+
+          minysweeper-clippy-wasm = craneLib.cargoClippy (
+            wasmArgs
+            // {
+              cargoArtifacts = cargoArtifactsWasm;
+              cargoClippyExtraArgs = clippyExtraArgs;
+            }
+          );
+
+          minysweeper-fmt = craneLib.cargoFmt (commonBaseArgs // { inherit pname; });
+
+          minysweeper-audit = craneLib.cargoAudit {
+            inherit pname version src advisory-db;
+          };
         };
-      };
 
-      packages = {
-        default = minysweeperGuiNative;
-        native = minysweeperGuiNative;
-        web = minysweeperGuiWeb;
-      };
-
-      apps = {
-        default = (flake-utils.lib.mkApp { drv = minysweeperGuiNative; }) // {
-          inherit (minysweeperGuiNative) meta;
+        packages = crossPackages // {
+          default = minysweeperGuiNative;
+          native = minysweeperGuiNative;
+          web = minysweeperGuiWeb;
         };
-        native = (flake-utils.lib.mkApp { drv = minysweeperGuiNative; }) // {
-          inherit (minysweeperGuiNative) meta;
+
+        apps = {
+          default = mkApp minysweeperGuiNative;
+          native = mkApp minysweeperGuiNative;
+          web = mkApp serveWeb;
         };
-        web = (flake-utils.lib.mkApp { drv = serveWeb; }) // {
-          inherit (serveWeb) meta;
-        };
-      };
 
-      devShells.default = craneLib.devShell {
-        checks = self.checks.${system};
+        devShells.default = craneLib.devShell (
+          {
+            checks = self.checks.${system};
 
-        packages = with pkgs; [
-          rustToolchain
-          rust-analyzer
-          trunk
-          wasmBindgenCli
-          binaryen
-          miniserve
-          cargo-audit
-        ];
+            packages = with pkgs; [
+              rustToolchain
+              rust-analyzer
+              trunk
+              wasmBindgenCli
+              binaryen
+              miniserve
+              cargo-audit
+            ];
 
-        CARGO_BUILD_TARGET = nativeTarget;
-        LD_LIBRARY_PATH = lib.makeLibraryPath nativeRuntimeLibs;
-        TRUNK_SKIP_VERSION_CHECK = "true";
-      };
-    }
-  );
+            CARGO_BUILD_TARGET = nativeTarget;
+            TRUNK_SKIP_VERSION_CHECK = "true";
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            LD_LIBRARY_PATH = lib.makeLibraryPath nativeRuntimeLibs;
+          }
+        );
+      }
+    );
 }

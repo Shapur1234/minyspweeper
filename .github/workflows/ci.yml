@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Uncomment when enabling GitHub Pages deployment:
+  # pages: write
+  # id-token: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  checks:
+    name: Checks (fmt, audit, clippy, test)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Run Nix checks
+        run: |
+          nix build \
+            .#checks.x86_64-linux.minysweeper-fmt \
+            .#checks.x86_64-linux.minysweeper-audit \
+            .#checks.x86_64-linux.minysweeper-clippy \
+            .#checks.x86_64-linux.minysweeper-clippy-wasm \
+            .#checks.x86_64-linux.minysweeper-test \
+            --no-link
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: checks
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+          - target: linux-aarch64
+            runner: ubuntu-24.04
+          - target: windows-x86_64
+            runner: ubuntu-24.04
+          - target: windows-aarch64
+            runner: ubuntu-24.04
+          - target: darwin-aarch64
+            runner: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Build ${{ matrix.target }} binary
+        run: |
+          nix build ".#${{ matrix.target }}" --out-link result-target
+          mkdir -p artifact
+          cp -rL result-target/bin/. artifact/
+
+      - name: Upload ${{ matrix.target }} artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: minysweeper-${{ matrix.target }}
+          path: artifact
+
+  build-web:
+    name: Build (Web)
+    needs: checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Build web bundle
+        run: |
+          nix build .#web --out-link result-web
+          mkdir -p artifact-web
+          cp -rL result-web/. artifact-web/
+
+      - name: Upload web bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: minysweeper-web
+          path: artifact-web
+
+      # - name: Configure GitHub Pages
+      #   if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      #   uses: actions/configure-pages@v6
+      #
+      # - name: Stage web bundle for GitHub Pages
+      #   if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      #   run: |
+      #     mkdir -p _site
+      #     cp -rL result-web/. _site/
+      #     chmod -R u+w _site
+      #     touch _site/.nojekyll
+      #
+      # - name: Upload GitHub Pages artifact
+      #   if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      #   uses: actions/upload-pages-artifact@v5
+      #   with:
+      #     path: _site
+
+  # deploy-web:
+  #   name: Deploy Web to GitHub Pages
+  #   needs: [build, build-web]
+  #   if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+  #   runs-on: ubuntu-24.04
+  #   environment:
+  #     name: github-pages
+  #     url: ${{ steps.deployment.outputs.page_url }}
+  #   steps:
+  #     - name: Deploy to GitHub Pages
+  #       id: deployment
+  #       uses: actions/deploy-pages@v5
