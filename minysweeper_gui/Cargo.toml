@@ -1,0 +1,33 @@
+[package]
+name = "minysweeper_gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+iced = { workspace = true, features = ["wgpu-bare", "crisp", "web-colors"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+iced = { workspace = true, features = [
+    "thread-pool",
+    "linux-theme-detection",
+    "wayland",
+] }
+tracing-subscriber = { workspace = true, features = [
+    "fmt",
+    "ansi",
+    "tracing-log",
+    "env-filter",
+] }
+wgpu = { workspace = true, features = ["vulkan"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook.workspace = true
+console_log.workspace = true
+iced = { workspace = true, features = ["webgl", "fira-sans"] }
+wgpu = { workspace = true, features = ["webgpu"] }

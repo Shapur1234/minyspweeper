@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en" style="height: 100%">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Minysweeper</title>
+    <base data-trunk-public-url />
+  </head>
+  <body style="height: 100%; margin: 0; overflow: hidden">
+    <link
+      data-trunk
+      rel="rust"
+      href="Cargo.toml"
+      data-wasm-opt="3"
+      data-wasm-opt-params="--all-features"
+      data-bin="minysweeper_gui"
+    />
+  </body>
+</html>

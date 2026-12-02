@@ -1,0 +1,10 @@
+[package]
+name = "minysweeper_board"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+publish = false
+
+[lints]
+workspace = true

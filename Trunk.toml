@@ -1,0 +1,5 @@
+[build]
+target = "minysweeper_gui/index.html"
+dist = "minysweeper_gui/dist"
+offline = true
+locked = true
