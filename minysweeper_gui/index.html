@@ -1,18 +1,28 @@
 <!DOCTYPE html>
-<html lang="en" style="height: 100%">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Minysweeper</title>
     <base data-trunk-public-url />
+    <link data-trunk rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+    </style>
   </head>
-  <body style="height: 100%; margin: 0; overflow: hidden">
+  <body>
     <link
       data-trunk
       rel="rust"
       href="Cargo.toml"
       data-wasm-opt="3"
-      data-wasm-opt-params="--all-features"
+      data-wasm-opt-params="--enable-threads --enable-bulk-memory --enable-bulk-memory-opt --enable-simd --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue"
+      data-bindgen-target="web"
       data-bin="minysweeper_gui"
     />
   </body>

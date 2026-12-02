@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Minysweeper
+Comment=Minesweeper with pattern rules and exact probability solver
+Exec=minysweeper_gui
+Icon=minysweeper
+Terminal=false
+Categories=Game;LogicGame;
+StartupWMClass=minysweeper

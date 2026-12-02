@@ -1,5 +1,11 @@
 [build]
 target = "minysweeper_gui/index.html"
 dist = "minysweeper_gui/dist"
-offline = true
+public_url = "./"
 locked = true
+minify = "never"
+
+[serve.headers]
+"Cross-Origin-Opener-Policy" = "same-origin"
+"Cross-Origin-Embedder-Policy" = "require-corp"
+"Cross-Origin-Resource-Policy" = "same-site"

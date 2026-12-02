@@ -1,0 +1,98 @@
+[
+  {
+    "label": "Flake: Run Native GUI",
+    "command": "nix",
+    "args": ["run", ".#native"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Serve Web GUI",
+    "command": "nix",
+    "args": ["run", ".#web"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Check All",
+    "command": "nix",
+    "args": ["flake", "check"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Build Native Package",
+    "command": "nix",
+    "args": ["build", ".#native"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Build Web Package",
+    "command": "nix",
+    "args": ["build", ".#web"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Build Linux aarch64",
+    "command": "nix",
+    "args": ["build", ".#linux-aarch64"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Build Windows x86_64",
+    "command": "nix",
+    "args": ["build", ".#windows-x86_64"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flake: Build Windows aarch64",
+    "command": "nix",
+    "args": ["build", ".#windows-aarch64"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Dev: Cargo Run Native",
+    "command": "cargo",
+    "args": ["run", "--package", "minysweeper_gui"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Dev: Trunk Serve Web",
+    "command": "trunk",
+    "args": ["serve"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Dev: Cargo Test Workspace",
+    "command": "cargo",
+    "args": ["test", "--workspace"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Dev: Cargo Clippy All",
+    "command": "cargo",
+    "args": ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  }
+]
