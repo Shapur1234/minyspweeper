@@ -1,10 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
-  "minysweeper_board",
+  "minysweeper_lib",
   "minysweeper_gui",
-  "minysweeper_pattern",
-  "minysweeper_solver",
 ]
 default-members = ["minysweeper_gui"]
 
@@ -15,10 +13,19 @@ license = "GPL-3.0-or-later"
 readme = "README.md"
 
 [workspace.dependencies]
+bitfield-struct = { version = "0.13.0", default-features = false }
+bon = { version = "3.10.3", default-features = false }
 console_error_panic_hook = { version = "0.1.7", default-features = false }
 console_log = { version = "1.1.0", default-features = false }
+getrandom = { version = "0.4.3", default-features = false }
 iced = { version = "0.14.0", default-features = false }
+minysweeper_lib = { path = "minysweeper_lib" }
+nutype = { version = "0.8.0", default-features = false }
+rand = { version = "0.10.4", default-features = false, features = ["sys_rng"] }
+rand_chacha = { version = "0.10.0", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
+varisat = { version = "0.2.2", default-features = false }
 wgpu = { version = "27.0.1", default-features = false }
 
 [workspace.lints.clippy]

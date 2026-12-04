@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 iced = { workspace = true, features = ["wgpu-bare", "crisp", "web-colors"] }
+minysweeper_lib.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 iced = { workspace = true, features = [

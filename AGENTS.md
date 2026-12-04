@@ -6,7 +6,8 @@ Heavily typed, clean, mostly functional Rust.
 
 - `edition = "2024"`, `license = "GPL-3.0-or-later"`. Multi-crate: workspace.
 - `[lints.clippy] pedantic = "warn"`, must pass `clippy --all-targets -- -D warnings`. Allow lints only on the specific item, never crate-wide.
-- `.rustfmt.toml`: `max_width = 120`, `group_imports = "StdExternalCrate"`.
+- `.rustfmt.toml`: `max_width = 120`, `group_imports = "StdExternalCrate"`, `imports_granularity = "Crate"` (always merge imports from the same crate, e.g. `use iced::{Alignment, Element, Fill, widget::{button, center, column, text}};`).
+- Do not use `super::`; import via `crate::` directly (except `use super::*;` in `mod tests`).
 - `flake.nix` (crane + rust-overlay) with checks for build/tests, clippy, fmt and audit, plus a dev shell.
 - Few, well-known dependencies (`clap` derive, `thiserror`, `nutype`, `bon`, ...). Add more only when they clearly pay off.
 - Do not enable default features, check your using uptodate bersions.
