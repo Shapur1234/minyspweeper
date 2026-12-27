@@ -2,7 +2,7 @@
 
 Minesweeper with SIMD pattern matching, exact SAT/probability solving, and a native/WebAssembly Iced GUI.
 
-**[Run in your browser](https://shapur1234.github.io/minyspweeper/)** · **[Latest release](https://github.com/Shapur1234/minyspweeper/releases/latest)**
+**[Live demo](https://shapur1234.github.io/minyspweeper/)** · **[Latest release](https://github.com/Shapur1234/minyspweeper/releases/latest)**
 
 ## Downloads
 
