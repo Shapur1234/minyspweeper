@@ -2,6 +2,17 @@
 
 Minesweeper with SIMD pattern matching, exact SAT/probability solving, and a native/WebAssembly Iced GUI.
 
+**[Play in your browser](https://shapur1234.github.io/minyspweeper/)** · **[Latest release](https://github.com/Shapur1234/minyspweeper/releases/latest)**
+
+## Downloads
+
+| Platform | Binary |
+| :--- | :--- |
+| Linux (`x86_64`) | [minysweeper-linux-x86_64.tar.gz](https://github.com/Shapur1234/minyspweeper/releases/latest/download/minysweeper-linux-x86_64.tar.gz) |
+| Linux (`aarch64`) | [minysweeper-linux-aarch64.tar.gz](https://github.com/Shapur1234/minyspweeper/releases/latest/download/minysweeper-linux-aarch64.tar.gz) |
+| Windows (`x86_64`) | [minysweeper-windows-x86_64.zip](https://github.com/Shapur1234/minyspweeper/releases/latest/download/minysweeper-windows-x86_64.zip) |
+| Windows (`aarch64`) | [minysweeper-windows-aarch64.zip](https://github.com/Shapur1234/minyspweeper/releases/latest/download/minysweeper-windows-aarch64.zip) |
+
 ## Crates & Feature Flags
 
 | Crate             | Feature   | Default | Purpose                                                   |

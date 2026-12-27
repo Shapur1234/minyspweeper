@@ -40,9 +40,9 @@
         nativeTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
         clippyExtraArgs = "--all-targets -- --deny warnings";
 
-        mkToolchain = { extensions ? [ "rust-src" ], targets, }:
+        mkToolchain = { profile ? "minimal", extensions ? [ "rust-src" ], targets, }:
           p: p.rust-bin.selectLatestNightlyWith (
-            toolchain: toolchain.default.override {
+            toolchain: toolchain.${profile}.override {
               inherit extensions targets;
             }
           );
@@ -61,6 +61,21 @@
         rustToolchain = mkToolchain
           {
             extensions = [
+              "rust-src"
+              "clippy"
+              "rustfmt"
+            ];
+            targets = [
+              nativeTarget
+              wasmTarget
+            ];
+          }
+          pkgs;
+
+        devRustToolchain = mkToolchain
+          {
+            profile = "default";
+            extensions = [
               "rust-analyzer"
               "rust-src"
             ];
@@ -72,6 +87,7 @@
           pkgs;
 
         craneLib = mkCrane pkgs rustToolchain;
+        devCraneLib = mkCrane pkgs devRustToolchain;
 
         wasmBindgenCli =
           let
@@ -336,13 +352,12 @@
           web = mkApp serveWeb;
         };
 
-        devShells.default = craneLib.devShell (
+        devShells.default = devCraneLib.devShell (
           {
             checks = self.checks.${system};
 
             packages = with pkgs; [
-              rustToolchain
-              rust-analyzer
+              devRustToolchain
               trunk
               wasmBindgenCli
               binaryen

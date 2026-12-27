@@ -2,12 +2,14 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
 permissions:
   actions: write
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -16,12 +18,20 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  checks:
-    name: Checks (fmt, audit, clippy, test)
+  ci:
+    name: Checks & Builds
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
@@ -33,10 +43,11 @@ jobs:
       - name: Cache Nix store
         uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-checks-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
-          restore-prefixes-first-match: nix-checks-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'Trunk.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
           purge: true
-          purge-prefixes: nix-checks-${{ runner.os }}-
+          purge-prefixes: nix-${{ runner.os }}-
           purge-created: 0
           purge-last-accessed: P1DT12H
           purge-primary-key: never
@@ -51,89 +62,53 @@ jobs:
             .#checks.x86_64-linux.minysweeper-test \
             --no-link
 
-  build:
-    name: Build (${{ matrix.target }})
-    needs: checks
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - linux-x86_64
-          - linux-aarch64
-          - windows-x86_64
-          - windows-aarch64
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v32
-        with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Cache Nix store
-        uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: nix-${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
-          restore-prefixes-first-match: nix-${{ matrix.target }}-${{ runner.os }}-
-          purge: true
-          purge-prefixes: nix-${{ matrix.target }}-${{ runner.os }}-
-          purge-created: 0
-          purge-last-accessed: P1DT12H
-          purge-primary-key: never
-
-      - name: Build ${{ matrix.target }} binary
+      - name: Build desktop and web outputs
         run: |
-          nix build ".#${{ matrix.target }}" --out-link result-target
-          mkdir -p artifact
-          cp -rL result-target/bin/. artifact/
-
-      - name: Upload ${{ matrix.target }} artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: minysweeper-${{ matrix.target }}
-          path: artifact
-
-  build-web:
-    name: Build (Web)
-    needs: checks
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v32
-        with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Cache Nix store
-        uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: nix-web-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'Trunk.toml') }}
-          restore-prefixes-first-match: nix-web-${{ runner.os }}-
-          purge: true
-          purge-prefixes: nix-web-${{ runner.os }}-
-          purge-created: 0
-          purge-last-accessed: P1DT12H
-          purge-primary-key: never
-
-      - name: Build web bundle
-        run: |
+          nix build .#linux-x86_64 --out-link result-linux-x86_64
+          nix build .#linux-aarch64 --out-link result-linux-aarch64
+          nix build .#windows-x86_64 --out-link result-windows-x86_64
+          nix build .#windows-aarch64 --out-link result-windows-aarch64
           nix build .#web --out-link result-web
-          mkdir -p artifact-web
-          cp -rL result-web/. artifact-web/
 
-      - name: Upload web bundle artifact
+      - name: Package release archives
+        run: |
+          mkdir -p release staging
+          for target in linux-x86_64 linux-aarch64; do
+            mkdir -p "staging/${target}"
+            cp -rL "result-${target}/bin/." "staging/${target}/"
+            tar -czf "release/minysweeper-${target}.tar.gz" -C "staging/${target}" .
+          done
+          for target in windows-x86_64 windows-aarch64; do
+            mkdir -p "staging/${target}"
+            cp -rL "result-${target}/bin/." "staging/${target}/"
+            (cd "staging/${target}" && zip -rq "../../release/minysweeper-${target}.zip" .)
+          done
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: minysweeper-web
-          path: artifact-web
+          name: minysweeper-binaries
+          path: release
+
+      - name: Publish rolling latest release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag -f latest "${GITHUB_SHA}"
+          git push origin refs/tags/latest --force
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "Latest build" \
+              --notes "Rolling build from \`main\` (${GITHUB_SHA::7})." \
+              --latest
+            gh release upload latest release/* --clobber
+          else
+            gh release create latest release/* \
+              --title "Latest build" \
+              --notes "Rolling build from \`main\` (${GITHUB_SHA::7})." \
+              --latest
+          fi
 
       - name: Configure GitHub Pages
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -155,9 +130,9 @@ jobs:
 
   deploy-web:
     name: Deploy Web to GitHub Pages
-    needs: [build-web]
+    needs: [ci]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
