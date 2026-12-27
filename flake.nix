@@ -16,7 +16,7 @@
   };
 
   outputs = { self, nixpkgs, crane, flake-utils, rust-overlay, advisory-db, ... }:
-    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (system:
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (system:
       let
         mkPkgs =
           { extraOverlays ? [ ], ... }@args:
@@ -88,6 +88,7 @@
             (lib.fileset.maybeMissing ./.rustfmt.toml)
             (lib.fileset.maybeMissing ./Trunk.toml)
             ./minysweeper_gui/index.html
+            ./minysweeper_gui/coi-serviceworker.js
             ./minysweeper_gui/assets
           ];
         };
@@ -140,8 +141,7 @@
               p.pkgsBuildHost.patchelf
             ];
             buildInputs = lib.optionals platform.isLinux linuxRuntimeLibs
-              ++ lib.optionals platform.isMinGW [ p.windows.pthreads ]
-              ++ lib.optionals platform.isDarwin [ p.apple-sdk ];
+              ++ lib.optionals platform.isMinGW [ p.windows.pthreads ];
             extraEnv = lib.optionalAttrs platform.isMinGW {
               GPUI_SHADERS_DIR = gpuiD3d11Shaders;
             };
@@ -245,17 +245,11 @@
             ];
             description = "Minysweeper Windows aarch64 GUI";
           };
-          darwin-aarch64 = {
-            nativeOn = "aarch64-darwin";
-            crossSystem = "aarch64-darwin";
-            # nixpkgs' apple-sdk/libsbuf fails to build when cross-compiled from Linux
-            darwinOnly = true;
-            description = "Minysweeper macOS aarch64 GUI";
-          };
         };
 
-        crossPackages = lib.mapAttrs (_: cfg: if (cfg.nativeOn or null) == system then minysweeperGuiNative else mkCrossGui cfg)
-          (lib.filterAttrs (_: cfg: !(cfg.darwinOnly or false) || pkgs.stdenv.hostPlatform.isDarwin) targetConfigs);
+        crossPackages = lib.mapAttrs
+          (_: cfg: if (cfg.nativeOn or null) == system then minysweeperGuiNative else mkCrossGui cfg)
+          targetConfigs;
 
         wasmArgs = commonBaseArgs // {
           pname = "${pname}-gui-wasm";

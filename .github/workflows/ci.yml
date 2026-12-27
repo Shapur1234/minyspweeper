@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: read
   pages: write
   id-token: write
@@ -22,11 +23,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Determinate Nix
-        uses: DeterminateSystems/determinate-nix-action@v3
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
-      - name: Enable Magic Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-checks-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          restore-prefixes-first-match: nix-checks-${{ runner.os }}-
+          purge: true
+          purge-prefixes: nix-checks-${{ runner.os }}-
+          purge-created: 0
+          purge-last-accessed: P1DT12H
+          purge-primary-key: never
 
       - name: Run Nix checks
         run: |
@@ -41,30 +54,36 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     needs: checks
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-24.04
-          - target: linux-aarch64
-            runner: ubuntu-24.04
-          - target: windows-x86_64
-            runner: ubuntu-24.04
-          - target: windows-aarch64
-            runner: ubuntu-24.04
-          - target: darwin-aarch64
-            runner: macos-latest
+        target:
+          - linux-x86_64
+          - linux-aarch64
+          - windows-x86_64
+          - windows-aarch64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Determinate Nix
-        uses: DeterminateSystems/determinate-nix-action@v3
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
-      - name: Enable Magic Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          restore-prefixes-first-match: nix-${{ matrix.target }}-${{ runner.os }}-
+          purge: true
+          purge-prefixes: nix-${{ matrix.target }}-${{ runner.os }}-
+          purge-created: 0
+          purge-last-accessed: P1DT12H
+          purge-primary-key: never
 
       - name: Build ${{ matrix.target }} binary
         run: |
@@ -86,11 +105,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Install Determinate Nix
-        uses: DeterminateSystems/determinate-nix-action@v3
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
-      - name: Enable Magic Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-web-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'Trunk.toml') }}
+          restore-prefixes-first-match: nix-web-${{ runner.os }}-
+          purge: true
+          purge-prefixes: nix-web-${{ runner.os }}-
+          purge-created: 0
+          purge-last-accessed: P1DT12H
+          purge-primary-key: never
 
       - name: Build web bundle
         run: |
@@ -124,7 +155,7 @@ jobs:
 
   deploy-web:
     name: Deploy Web to GitHub Pages
-    needs: [build, build-web]
+    needs: [build-web]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     environment:
