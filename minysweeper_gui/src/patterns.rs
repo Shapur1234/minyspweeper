@@ -279,7 +279,7 @@ pub(crate) fn standard_rule_summaries() -> Vec<UserRuleSummary> {
             id: index + 1,
             name: Box::from(rule.name()),
             auto: false,
-            highlight: true,
+            highlight: false,
         })
         .collect()
 }

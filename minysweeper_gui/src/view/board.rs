@@ -3,8 +3,8 @@
 use std::{cell::RefCell, panic, rc::Rc};
 
 use gpui::{
-    App, BorderStyle, Bounds, BoxShadow, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId, Entity, Font,
-    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
+    App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId,
+    Entity, Font, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun, Window,
     point, px, quad, relative, size,
 };
@@ -15,7 +15,7 @@ use crate::app::{format_probability, probability_display_percent};
 #[cfg(feature = "pattern")]
 use crate::patterns::HighlightKind;
 use crate::{
-    app::{Message, Screen},
+    app::{Message, Screen, TapMode},
     engine::{BoardView, TileVisual},
     theme::{AppTheme, mix_hsla, readable_hsla},
     view::{
@@ -26,19 +26,82 @@ use crate::{
 
 const MIN_TILE_SIZE: f32 = 6.0;
 const MAX_TILE_SIZE: f32 = 40.0;
-const FRAME_PADDING: f32 = 10.0;
+const MAX_ZOOMED_TILE_SIZE: f32 = 48.0;
+const MIN_ZOOM: f32 = 1.0;
+const MAX_ZOOM: f32 = 4.0;
+const ZOOM_STEP: f32 = 1.4;
+const PAN_DRAG_THRESHOLD_PX: f32 = 8.0;
+const FRAME_PADDING_DEFAULT: f32 = 10.0;
+const FRAME_PADDING_COMPACT: f32 = 5.0;
 
-/// Persistent pointer interaction state for the Minesweeper board across frames
-#[derive(Debug, Default)]
+/// Persistent pointer, zoom, and pan interaction state for the Minesweeper board across frames
+#[derive(Debug)]
 pub(crate) struct BoardInteractionState {
     pub(crate) hovered: Option<Coord>,
     pub(crate) pressed: Option<(Coord, MouseButton)>,
+    pub(crate) zoom: f32,
+    pub(crate) pan_x: f32,
+    pub(crate) pan_y: f32,
+    pub(crate) drag_origin: Option<Point<Pixels>>,
+    pub(crate) pan_start: (f32, f32),
+    pub(crate) is_panning: bool,
+}
+
+impl Default for BoardInteractionState {
+    fn default() -> Self {
+        Self {
+            hovered: None,
+            pressed: None,
+            zoom: MIN_ZOOM,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            drag_origin: None,
+            pan_start: (0.0, 0.0),
+            is_panning: false,
+        }
+    }
 }
 
 impl BoardInteractionState {
     pub(crate) fn clear(&mut self) {
+        self.clear_pointer();
+        self.reset_zoom();
+    }
+
+    pub(crate) fn clear_pointer(&mut self) {
         self.hovered = None;
         self.pressed = None;
+        self.drag_origin = None;
+        self.is_panning = false;
+    }
+
+    pub(crate) fn zoom_in(&mut self) {
+        self.zoom = (self.zoom * ZOOM_STEP).min(MAX_ZOOM);
+    }
+
+    pub(crate) fn zoom_out(&mut self) {
+        let next = self.zoom / ZOOM_STEP;
+        if next <= 1.05 {
+            self.reset_zoom();
+        } else {
+            self.zoom = next;
+        }
+    }
+
+    pub(crate) fn reset_zoom(&mut self) {
+        self.zoom = MIN_ZOOM;
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        self.drag_origin = None;
+        self.is_panning = false;
+    }
+
+    pub(crate) fn is_zoomed(&self) -> bool {
+        self.zoom > 1.01
+    }
+
+    pub(crate) fn can_zoom_in(&self) -> bool {
+        self.zoom < MAX_ZOOM - 0.01
     }
 }
 
@@ -49,38 +112,55 @@ pub(crate) struct GridGeometry {
     gap: f32,
     origin_x: f32,
     origin_y: f32,
+    max_pan_x: f32,
+    max_pan_y: f32,
     frame_bounds: Bounds<Pixels>,
 }
 
 impl GridGeometry {
-    fn fit(dimensions: Dimensions, bounds: Bounds<Pixels>) -> Self {
+    fn fit(dimensions: Dimensions, bounds: Bounds<Pixels>, frame_padding: f32, zoom: f32, pan: (f32, f32)) -> Self {
         let cols = f32::from(dimensions.width().into_inner());
         let rows = f32::from(dimensions.height().into_inner());
         let bounds_w = f32::from(bounds.size.width);
         let bounds_h = f32::from(bounds.size.height);
-        let usable_w = (bounds_w - FRAME_PADDING * 2.0).max(1.0);
-        let usable_h = (bounds_h - FRAME_PADDING * 2.0).max(1.0);
+        let usable_w = (bounds_w - frame_padding * 2.0).max(1.0);
+        let usable_h = (bounds_h - frame_padding * 2.0).max(1.0);
         let approx_tile = (usable_w / cols).min(usable_h / rows);
-        let gap = if approx_tile >= 18.0 { 2.0 } else { 1.0 };
+        let gap = if approx_tile * zoom >= 18.0 { 2.0 } else { 1.0 };
 
-        let raw_tile = (((usable_w - gap * (cols - 1.0)) / cols).min((usable_h - gap * (rows - 1.0)) / rows))
+        let fit_tile = (((usable_w - gap * (cols - 1.0)) / cols).min((usable_h - gap * (rows - 1.0)) / rows))
             .clamp(MIN_TILE_SIZE, MAX_TILE_SIZE);
+        let zoomed_tile = if zoom > 1.01 {
+            (fit_tile * zoom).clamp(MIN_TILE_SIZE, MAX_ZOOMED_TILE_SIZE)
+        } else {
+            fit_tile
+        };
         // Snap tile size to whole pixels when comfortable so gaps and borders remain uniform
-        let tile_size = if raw_tile >= 10.0 { raw_tile.floor() } else { raw_tile };
+        let tile_size = if zoomed_tile >= 10.0 {
+            zoomed_tile.floor()
+        } else {
+            zoomed_tile
+        };
 
         let grid_w = cols * tile_size + gap * (cols - 1.0);
         let grid_h = rows * tile_size + gap * (rows - 1.0);
-        let frame_w = grid_w + FRAME_PADDING * 2.0;
-        let frame_h = grid_h + FRAME_PADDING * 2.0;
-        let frame_x = (f32::from(bounds.origin.x) + ((bounds_w - frame_w) * 0.5).max(0.0)).round();
-        let frame_y = (f32::from(bounds.origin.y) + ((bounds_h - frame_h) * 0.5).max(0.0)).round();
+        let frame_w = grid_w + frame_padding * 2.0;
+        let frame_h = grid_h + frame_padding * 2.0;
+        let max_pan_x = ((frame_w - bounds_w) * 0.5).max(0.0);
+        let max_pan_y = ((frame_h - bounds_h) * 0.5).max(0.0);
+        let clamped_pan_x = pan.0.clamp(-max_pan_x, max_pan_x);
+        let clamped_pan_y = pan.1.clamp(-max_pan_y, max_pan_y);
+        let frame_x = (f32::from(bounds.origin.x) + (bounds_w - frame_w) * 0.5 + clamped_pan_x).round();
+        let frame_y = (f32::from(bounds.origin.y) + (bounds_h - frame_h) * 0.5 + clamped_pan_y).round();
 
         Self {
             dimensions,
             tile_size,
             gap,
-            origin_x: frame_x + FRAME_PADDING,
-            origin_y: frame_y + FRAME_PADDING,
+            origin_x: frame_x + frame_padding,
+            origin_y: frame_y + frame_padding,
+            max_pan_x,
+            max_pan_y,
             frame_bounds: Bounds::new(point(px(frame_x), px(frame_y)), size(px(frame_w), px(frame_h))),
         }
     }
@@ -128,11 +208,20 @@ impl GridGeometry {
 pub(crate) struct BoardElement {
     view: Entity<MinysweeperView>,
     interaction: Rc<RefCell<BoardInteractionState>>,
+    compact: bool,
 }
 
 impl BoardElement {
-    pub(crate) fn new(view: Entity<MinysweeperView>, interaction: Rc<RefCell<BoardInteractionState>>) -> Self {
-        Self { view, interaction }
+    pub(crate) fn new(
+        view: Entity<MinysweeperView>,
+        interaction: Rc<RefCell<BoardInteractionState>>,
+        compact: bool,
+    ) -> Self {
+        Self {
+            view,
+            interaction,
+            compact,
+        }
     }
 }
 
@@ -174,7 +263,22 @@ impl Element for BoardElement {
             return None;
         };
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let geom = GridGeometry::fit(board.dimensions, bounds);
+        let frame_padding = if self.compact {
+            FRAME_PADDING_COMPACT
+        } else {
+            FRAME_PADDING_DEFAULT
+        };
+        let mut interaction = self.interaction.borrow_mut();
+        let geom = GridGeometry::fit(
+            board.dimensions,
+            bounds,
+            frame_padding,
+            interaction.zoom,
+            (interaction.pan_x, interaction.pan_y),
+        );
+        interaction.pan_x = interaction.pan_x.clamp(-geom.max_pan_x, geom.max_pan_x);
+        interaction.pan_y = interaction.pan_y.clamp(-geom.max_pan_y, geom.max_pan_y);
+        drop(interaction);
         Some((hitbox, geom))
     }
 
@@ -182,7 +286,7 @@ impl Element for BoardElement {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
@@ -192,24 +296,28 @@ impl Element for BoardElement {
             return;
         };
 
-        let (theme, active, pointing) = {
+        let (theme, active, pointing, is_panning) = {
             let view = self.view.read(cx);
             let Screen::Game(board) = &view.app.screen else {
                 return;
             };
             let active = board.outcome.is_none();
             if !active {
-                self.interaction.borrow_mut().clear();
+                self.interaction.borrow_mut().clear_pointer();
             }
-            let hovered = self.interaction.borrow().hovered;
+            let snap = self.interaction.borrow();
+            let hovered = snap.hovered;
+            let is_panning = snap.is_panning;
             let pointing = active
                 && hitbox.is_hovered(window)
                 && hovered.is_some_and(|coord| !matches!(board.get(coord).revealed_clue(), Some(0)));
-            (view.theme, active, pointing)
+            (view.theme, active, pointing, is_panning)
         };
 
         window.set_cursor_style(
-            if pointing {
+            if is_panning {
+                CursorStyle::ClosedHand
+            } else if pointing {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::Arrow
@@ -219,27 +327,29 @@ impl Element for BoardElement {
 
         let tile_palette = TilePalette::from_theme(theme);
 
-        window.paint_drop_shadows(
-            geom.frame_bounds,
-            Corners::all(px(10.0)),
-            &[BoxShadow {
-                color: gpui::black().alpha(0.16),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(10.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }],
-        );
-        window.paint_quad(quad(
-            geom.frame_bounds,
-            Corners::all(px(10.0)),
-            theme.panel,
-            Edges::all(px(1.0)),
-            tile_palette.border_color,
-            BorderStyle::Solid,
-        ));
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_drop_shadows(
+                geom.frame_bounds,
+                Corners::all(px(10.0)),
+                &[BoxShadow {
+                    color: gpui::black().alpha(0.16),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(10.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }],
+            );
+            window.paint_quad(quad(
+                geom.frame_bounds,
+                Corners::all(px(10.0)),
+                theme.panel,
+                Edges::all(px(1.0)),
+                tile_palette.border_color,
+                BorderStyle::Solid,
+            ));
 
-        self.paint_grid_tiles(window, cx, geom, theme, &tile_palette, active);
+            self.paint_grid_tiles(window, cx, geom, theme, &tile_palette, active);
+        });
         self.register_mouse_listeners(window, hitbox, geom);
     }
 }
@@ -361,69 +471,110 @@ impl BoardElement {
     }
 
     fn register_mouse_listeners(&self, window: &mut Window, hitbox: Hitbox, geom: GridGeometry) {
-        // Pointer hover tracking
-        let move_interaction = Rc::clone(&self.interaction);
-        let move_hitbox = hitbox.clone();
-        let move_view = self.view.clone();
+        self.register_mouse_move(window, hitbox.clone(), geom);
+        self.register_mouse_down(window, hitbox.clone(), geom);
+        self.register_mouse_up(window, hitbox, geom);
+    }
+
+    fn register_mouse_move(&self, window: &mut Window, hitbox: Hitbox, geom: GridGeometry) {
+        let interaction = Rc::clone(&self.interaction);
+        let view = self.view.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let active = matches!(&move_view.read(cx).app.screen, Screen::Game(b) if b.outcome.is_none());
-            let next_hover = if active && move_hitbox.is_hovered(window) {
+            let mut state = interaction.borrow_mut();
+            if event.pressed_button == Some(MouseButton::Left)
+                && (geom.max_pan_x > 0.5 || geom.max_pan_y > 0.5)
+                && let Some(origin) = state.drag_origin
+            {
+                let dx = f32::from(event.position.x - origin.x);
+                let dy = f32::from(event.position.y - origin.y);
+                if !state.is_panning && dx.hypot(dy) >= PAN_DRAG_THRESHOLD_PX {
+                    state.is_panning = true;
+                    state.pressed = None;
+                    state.hovered = None;
+                }
+                if state.is_panning {
+                    state.pan_x = (state.pan_start.0 + dx).clamp(-geom.max_pan_x, geom.max_pan_x);
+                    state.pan_y = (state.pan_start.1 + dy).clamp(-geom.max_pan_y, geom.max_pan_y);
+                    drop(state);
+                    cx.notify(view.entity_id());
+                    return;
+                }
+            }
+            let active = matches!(&view.read(cx).app.screen, Screen::Game(b) if b.outcome.is_none());
+            let next_hover = if active && hitbox.is_hovered(window) {
                 geom.coord_at(event.position)
             } else {
                 None
             };
-            let mut state = move_interaction.borrow_mut();
             if state.hovered != next_hover {
                 state.hovered = next_hover;
                 drop(state);
-                cx.notify(move_view.entity_id());
+                cx.notify(view.entity_id());
             }
         });
+    }
 
-        // Mouse down (right-click marks immediately; left/middle start press + chord preview)
-        let down_interaction = Rc::clone(&self.interaction);
-        let down_hitbox = hitbox.clone();
-        let down_view = self.view.clone();
+    fn register_mouse_down(&self, window: &mut Window, hitbox: Hitbox, geom: GridGeometry) {
+        let interaction = Rc::clone(&self.interaction);
+        let view = self.view.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || !down_hitbox.is_hovered(window) {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
+            }
+            if event.button == MouseButton::Left && (geom.max_pan_x > 0.5 || geom.max_pan_y > 0.5) {
+                let mut state = interaction.borrow_mut();
+                state.drag_origin = Some(event.position);
+                state.pan_start = (state.pan_x, state.pan_y);
+                state.is_panning = false;
+                drop(state);
             }
             let Some(coord) = geom.coord_at(event.position) else {
                 return;
             };
-            let cell = match &down_view.read(cx).app.screen {
+            let cell = match &view.read(cx).app.screen {
                 Screen::Game(board) if board.outcome.is_none() => board.get(coord),
                 _ => return,
             };
             match event.button {
                 MouseButton::Right => {
                     if cell.is_markable() {
-                        down_view.update(cx, |this, cx| this.dispatch(Message::CycleMark(coord), cx));
+                        view.update(cx, |this, cx| this.dispatch(Message::CycleMark(coord), cx));
                     }
                 }
                 MouseButton::Left | MouseButton::Middle => {
-                    let mut state = down_interaction.borrow_mut();
+                    let mut state = interaction.borrow_mut();
                     state.hovered = Some(coord);
                     state.pressed = Some((coord, event.button));
                     drop(state);
-                    cx.notify(down_view.entity_id());
+                    cx.notify(view.entity_id());
                 }
                 MouseButton::Navigate(_) => {}
             }
         });
+    }
 
-        // Mouse up (commits reveal, chord, or flag-chord when released on the same tile)
-        let up_interaction = Rc::clone(&self.interaction);
-        let up_hitbox = hitbox;
-        let up_view = self.view.clone();
+    fn register_mouse_up(&self, window: &mut Window, hitbox: Hitbox, geom: GridGeometry) {
+        let interaction = Rc::clone(&self.interaction);
+        let view = self.view.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let mut state = up_interaction.borrow_mut();
+            let mut state = interaction.borrow_mut();
+            if event.button == MouseButton::Left && state.is_panning {
+                state.is_panning = false;
+                state.drag_origin = None;
+                state.pressed = None;
+                drop(state);
+                cx.notify(view.entity_id());
+                return;
+            }
+            if event.button == MouseButton::Left {
+                state.drag_origin = None;
+            }
             let Some((pressed_coord, pressed_button)) = state.pressed else {
                 return;
             };
@@ -432,9 +583,9 @@ impl BoardElement {
             }
             state.pressed = None;
             drop(state);
-            cx.notify(up_view.entity_id());
+            cx.notify(view.entity_id());
 
-            if !up_hitbox.is_hovered(window) {
+            if !hitbox.is_hovered(window) {
                 return;
             }
             let Some(released_coord) = geom.coord_at(event.position) else {
@@ -444,24 +595,36 @@ impl BoardElement {
                 return;
             }
 
-            let cell = match &up_view.read(cx).app.screen {
-                Screen::Game(board) if board.outcome.is_none() => board.get(released_coord),
-                _ => return,
+            let (cell, tap_mode) = {
+                let view_ref = view.read(cx);
+                let Screen::Game(board) = &view_ref.app.screen else {
+                    return;
+                };
+                if board.outcome.is_some() {
+                    return;
+                }
+                (board.get(released_coord), view_ref.app.tap_mode)
             };
-            let message = if event.button == MouseButton::Left && cell.is_clickable() {
-                Some(Message::Reveal(released_coord))
-            } else if event.button == MouseButton::Left && matches!(cell.revealed_clue(), Some(1..=8)) {
-                Some(Message::ChordTile(released_coord))
-            } else if event.button == MouseButton::Middle && matches!(cell.revealed_clue(), Some(1..=8)) {
-                Some(Message::FlagChordTile(released_coord))
-            } else {
-                None
-            };
-
-            if let Some(msg) = message {
-                up_view.update(cx, |this, cx| this.dispatch(msg, cx));
+            if let Some(msg) = resolve_click_message(event.button, tap_mode, cell, released_coord) {
+                view.update(cx, |this, cx| this.dispatch(msg, cx));
             }
         });
+    }
+}
+
+fn resolve_click_message(button: MouseButton, tap_mode: TapMode, cell: TileVisual, coord: Coord) -> Option<Message> {
+    match (button, tap_mode) {
+        (MouseButton::Left, TapMode::Reveal) if cell.is_clickable() => Some(Message::Reveal(coord)),
+        (MouseButton::Left, TapMode::Reveal) if matches!(cell.revealed_clue(), Some(1..=8)) => {
+            Some(Message::ChordTile(coord))
+        }
+        (MouseButton::Left, TapMode::Flag) if cell.is_markable() => Some(Message::CycleMark(coord)),
+        (MouseButton::Left, TapMode::Flag) | (MouseButton::Middle, _)
+            if matches!(cell.revealed_clue(), Some(1..=8)) =>
+        {
+            Some(Message::FlagChordTile(coord))
+        }
+        _ => None,
     }
 }
 
@@ -826,4 +989,97 @@ fn apply_pattern_highlight(
     *bg = mix_hsla(*bg, accent, if kind == HighlightKind::Matched { 0.16 } else { 0.28 });
     *border_color = accent;
     *border_width = if kind == HighlightKind::Matched { 1.5 } else { 2.0 };
+}
+
+#[cfg(test)]
+mod tests {
+    use minysweeper_lib::board::{BoardHeight, BoardWidth};
+
+    use super::*;
+
+    fn test_dims(width: u8, height: u8) -> Dimensions {
+        Dimensions::builder()
+            .width(BoardWidth::try_new(width).unwrap())
+            .height(BoardHeight::try_new(height).unwrap())
+            .build()
+    }
+
+    fn test_coord(x: u8, y: u8) -> Coord {
+        Coord::builder()
+            .x(CoordX::try_new(x).unwrap())
+            .y(CoordY::try_new(y).unwrap())
+            .build()
+    }
+
+    #[test]
+    fn test_grid_geometry_zoom_and_pan_clamping() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(360.0), px(500.0)));
+        let dims = test_dims(30, 16);
+
+        let fit = GridGeometry::fit(dims, bounds, FRAME_PADDING_COMPACT, 1.0, (0.0, 0.0));
+        assert!(fit.tile_size < 14.0);
+        assert_eq!(fit.max_pan_x, 0.0);
+
+        let zoomed = GridGeometry::fit(dims, bounds, FRAME_PADDING_COMPACT, 2.5, (5000.0, -5000.0));
+        assert!(zoomed.tile_size > fit.tile_size);
+        assert!(zoomed.max_pan_x > 0.0);
+
+        // Verify tile hit-testing matches tile_bounds center even when zoomed and panned
+        let center_tile = zoomed.tile_bounds(15, 8);
+        let center_point = point(
+            center_tile.origin.x + center_tile.size.width * 0.5,
+            center_tile.origin.y + center_tile.size.height * 0.5,
+        );
+        assert_eq!(zoomed.coord_at(center_point), Some(test_coord(15, 8)));
+    }
+
+    #[test]
+    fn test_board_interaction_zoom_lifecycle() {
+        let mut state = BoardInteractionState::default();
+        assert!(!state.is_zoomed());
+        assert!(state.can_zoom_in());
+
+        state.zoom_in();
+        assert!(state.is_zoomed());
+
+        for _ in 0..10 {
+            state.zoom_in();
+        }
+        assert!(!state.can_zoom_in());
+
+        state.pan_x = 42.0;
+        state.reset_zoom();
+        assert!(!state.is_zoomed());
+        assert_eq!(state.pan_x, 0.0);
+        assert_eq!(state.pan_y, 0.0);
+    }
+
+    #[test]
+    fn test_resolve_click_message_respects_tap_mode() {
+        let coord = test_coord(2, 3);
+        assert!(matches!(
+            resolve_click_message(MouseButton::Left, TapMode::Reveal, TileVisual::Unrevealed, coord),
+            Some(Message::Reveal(c)) if c == coord
+        ));
+        assert!(matches!(
+            resolve_click_message(MouseButton::Left, TapMode::Flag, TileVisual::Unrevealed, coord),
+            Some(Message::CycleMark(c)) if c == coord
+        ));
+        assert!(matches!(
+            resolve_click_message(MouseButton::Left, TapMode::Flag, TileVisual::Flagged, coord),
+            Some(Message::CycleMark(c)) if c == coord
+        ));
+        assert!(matches!(
+            resolve_click_message(MouseButton::Left, TapMode::Reveal, TileVisual::Revealed2, coord),
+            Some(Message::ChordTile(c)) if c == coord
+        ));
+        assert!(matches!(
+            resolve_click_message(MouseButton::Left, TapMode::Flag, TileVisual::Revealed2, coord),
+            Some(Message::FlagChordTile(c)) if c == coord
+        ));
+        assert!(matches!(
+            resolve_click_message(MouseButton::Middle, TapMode::Reveal, TileVisual::Revealed2, coord),
+            Some(Message::FlagChordTile(c)) if c == coord
+        ));
+    }
 }

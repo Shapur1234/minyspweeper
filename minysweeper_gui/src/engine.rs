@@ -1,7 +1,7 @@
 //! Background game engine worker communicated with over async `kanal` channels
 
 use gpui::{BackgroundExecutor, Task};
-#[cfg(feature = "pattern")]
+#[cfg(any(feature = "pattern", feature = "solver"))]
 use minysweeper_lib::board::CellMark;
 use minysweeper_lib::board::{Board, CellAction, Coord, Dimensions, GameStatus, PlayerCell, StepOutcome, TrueCell};
 #[cfg(feature = "pattern")]
@@ -14,7 +14,7 @@ use crate::patterns::{BuiltinSettings, EditorDraft, HighlightKind, RuleMatchCoun
 
 #[cfg(feature = "pattern")]
 const MAX_BOARD_CELLS: usize = 50 * 50;
-#[cfg(feature = "pattern")]
+#[cfg(any(feature = "pattern", feature = "solver"))]
 const MAX_MARK_ONLY_PASSES: usize = 8;
 
 /// Terminal outcome for a finished board
@@ -193,6 +193,8 @@ pub(crate) enum EngineCommand {
     },
     #[cfg(feature = "solver")]
     SetProbabilitiesEnabled(bool),
+    #[cfg(feature = "solver")]
+    SetAutoSolveCertain(bool),
     #[cfg(feature = "pattern")]
     SetBuiltinRule {
         rule: BuiltinRule,
@@ -375,6 +377,8 @@ struct EngineWorker {
     notice: Option<String>,
     #[cfg(feature = "solver")]
     show_probabilities: bool,
+    #[cfg(feature = "solver")]
+    auto_solve_certain: bool,
     #[cfg(feature = "pattern")]
     builtins: BuiltinSettings,
     #[cfg(feature = "pattern")]
@@ -395,7 +399,7 @@ impl EngineWorker {
                 id: index + 1,
                 rule,
                 auto: false,
-                highlight: true,
+                highlight: false,
             })
             .collect();
 
@@ -407,6 +411,8 @@ impl EngineWorker {
             notice: None,
             #[cfg(feature = "solver")]
             show_probabilities: false,
+            #[cfg(feature = "solver")]
+            auto_solve_certain: false,
             #[cfg(feature = "pattern")]
             builtins: BuiltinSettings::default(),
             #[cfg(feature = "pattern")]
@@ -509,7 +515,19 @@ impl EngineWorker {
             EngineCommand::SetProbabilitiesEnabled(enabled) => {
                 self.show_probabilities = enabled;
                 if self.board.is_some() {
-                    flags.set(DirtyFlags::PROBS);
+                    if enabled && self.auto_solve_certain && self.run_auto_passes() {
+                        flags.mark_board_changed();
+                    } else {
+                        flags.set(DirtyFlags::PROBS);
+                    }
+                }
+            }
+            #[cfg(feature = "solver")]
+            EngineCommand::SetAutoSolveCertain(enabled) => {
+                let turned_on = !self.auto_solve_certain && enabled;
+                self.auto_solve_certain = enabled;
+                if self.board.is_some() && turned_on && self.show_probabilities && self.run_auto_passes() {
+                    flags.mark_board_changed();
                 }
             }
             #[cfg(test)]
@@ -555,7 +573,7 @@ impl EngineWorker {
                     if self.board.is_some() {
                         flags.set(DirtyFlags::HIGHLIGHTS | DirtyFlags::COUNTS);
                         let had_notice = self.notice.is_some();
-                        if self.run_auto_rules() {
+                        if self.run_auto_passes() {
                             flags.mark_board_changed();
                         } else if had_notice && self.notice.is_none() {
                             flags.set(DirtyFlags::BOARD);
@@ -620,16 +638,15 @@ impl EngineWorker {
         }
 
         #[cfg(feature = "pattern")]
-        let mutated = {
-            let applied = matches!(board.apply(coord, CellAction::Reveal), Ok(StepOutcome::Updated { .. }));
-            applied && {
-                let _ = self.run_auto_rules();
-                true
-            }
-        };
+        let mutated = matches!(board.apply(coord, CellAction::Reveal), Ok(StepOutcome::Updated { .. }));
 
         #[cfg(not(feature = "pattern"))]
         let mutated = board.flood_fill(coord).unwrap_or(0) > 0;
+
+        #[cfg(any(feature = "pattern", feature = "solver"))]
+        if mutated {
+            let _ = self.run_auto_passes();
+        }
 
         mutated
     }
@@ -645,9 +662,9 @@ impl EngineWorker {
             board.apply(coord, CellAction::CycleMark),
             Ok(StepOutcome::Updated { .. })
         );
-        #[cfg(feature = "pattern")]
+        #[cfg(any(feature = "pattern", feature = "solver"))]
         if updated {
-            let _ = self.run_auto_rules();
+            let _ = self.run_auto_passes();
         }
         updated
     }
@@ -686,8 +703,8 @@ impl EngineWorker {
             }
         }
 
-        #[cfg(feature = "pattern")]
-        self.run_auto_rules();
+        #[cfg(any(feature = "pattern", feature = "solver"))]
+        let _ = self.run_auto_passes();
 
         true
     }
@@ -702,9 +719,9 @@ impl EngineWorker {
         let Ok(flagged) = board.flag_chord(coord) else {
             return false;
         };
-        #[cfg(feature = "pattern")]
+        #[cfg(any(feature = "pattern", feature = "solver"))]
         if flagged > 0 {
-            self.run_auto_rules();
+            let _ = self.run_auto_passes();
         }
         flagged > 0
     }
@@ -719,7 +736,7 @@ impl EngineWorker {
 
         if self.board.is_some() {
             let had_notice = self.notice.is_some();
-            if auto_turned_on && self.run_auto_rules() {
+            if auto_turned_on && self.run_auto_passes() {
                 flags.mark_board_changed();
             } else {
                 if !auto && self.notice.take().is_some() || had_notice && self.notice.is_none() {
@@ -744,7 +761,7 @@ impl EngineWorker {
 
         if self.board.is_some() {
             let had_notice = self.notice.is_some();
-            if auto_turned_on && self.run_auto_rules() {
+            if auto_turned_on && self.run_auto_passes() {
                 flags.mark_board_changed();
             } else {
                 if !auto && self.notice.take().is_some() || had_notice && self.notice.is_none() {
@@ -769,7 +786,7 @@ impl EngineWorker {
         if applied == 0 {
             return false;
         }
-        let _ = self.run_auto_rules();
+        let _ = self.run_auto_passes();
         true
     }
 
@@ -785,18 +802,18 @@ impl EngineWorker {
         if applied == 0 {
             return false;
         }
-        let _ = self.run_auto_rules();
+        let _ = self.run_auto_passes();
         true
     }
 
-    #[cfg(feature = "pattern")]
-    fn run_auto_rules(&mut self) -> bool {
+    #[cfg(any(feature = "pattern", feature = "solver"))]
+    fn run_auto_passes(&mut self) -> bool {
         self.notice = None;
         let mut any_changed = false;
         let mut mark_only_passes = 0usize;
 
         loop {
-            let Some(board) = &mut self.board else {
+            let Some(board) = &self.board else {
                 return any_changed;
             };
             let GameStatus::Playing {
@@ -807,32 +824,27 @@ impl EngineWorker {
                 return any_changed;
             };
 
-            let mut total = 0usize;
-            if self.builtins.flood.auto {
-                total += BuiltinRule::FloodFill.apply_once(board);
-            }
-            if self.builtins.chord.auto {
-                total += BuiltinRule::Chord.apply_once(board);
-            }
-            if self.builtins.flag_mines.auto {
-                total += BuiltinRule::FlagClearMines.apply_once(board);
-            }
-            for entry in &self.user_rules {
-                if entry.auto {
-                    total += entry.rule.apply_once(board);
-                }
+            #[cfg(feature = "pattern")]
+            #[cfg_attr(not(feature = "solver"), allow(unused_mut, reason = "mutated by solver pass"))]
+            let mut pass_changed = self.apply_auto_pattern_rules_once();
+            #[cfg(not(feature = "pattern"))]
+            let mut pass_changed = false;
+
+            #[cfg(feature = "solver")]
+            if !pass_changed && self.show_probabilities && self.auto_solve_certain {
+                pass_changed = self.apply_certain_solver_moves_once();
             }
 
-            if total == 0 {
+            if !pass_changed {
                 return any_changed;
             }
             any_changed = true;
 
-            let safe_after = match board.status() {
-                GameStatus::Playing {
+            let safe_after = match self.board.as_ref().map(Board::status) {
+                Some(GameStatus::Playing {
                     remaining_safe_tiles, ..
-                } => remaining_safe_tiles,
-                GameStatus::Won | GameStatus::Lost { .. } => 0,
+                }) => remaining_safe_tiles,
+                _ => 0,
             };
 
             if safe_after < safe_before {
@@ -845,6 +857,92 @@ impl EngineWorker {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "pattern")]
+    fn apply_auto_pattern_rules_once(&mut self) -> bool {
+        let Some(board) = &mut self.board else {
+            return false;
+        };
+        let mut total = 0usize;
+        if self.builtins.flood.auto {
+            total += BuiltinRule::FloodFill.apply_once(board);
+        }
+        if self.builtins.chord.auto {
+            total += BuiltinRule::Chord.apply_once(board);
+        }
+        if self.builtins.flag_mines.auto {
+            total += BuiltinRule::FlagClearMines.apply_once(board);
+        }
+        for entry in &self.user_rules {
+            if entry.auto {
+                total += entry.rule.apply_once(board);
+            }
+        }
+        total > 0
+    }
+
+    #[cfg(feature = "solver")]
+    fn apply_certain_solver_moves_once(&mut self) -> bool {
+        let Some(board) = &mut self.board else {
+            return false;
+        };
+        if !matches!(board.status(), GameStatus::Playing { .. }) {
+            return false;
+        }
+        let Ok(map) = solve_probabilities(board) else {
+            return false;
+        };
+
+        let mut to_flag = Vec::new();
+        let mut to_reveal = Vec::new();
+
+        for (&coord, &prob) in &map.frontier {
+            if prob.is_certain_mine() {
+                to_flag.push(coord);
+            } else if prob.is_certain_safe() {
+                to_reveal.push(coord);
+            }
+        }
+
+        if let Some(outside_prob) = map.outside
+            && (outside_prob.is_certain_mine() || outside_prob.is_certain_safe())
+        {
+            let flag_outside = outside_prob.is_certain_mine();
+            for (coord, player) in board.player_cells() {
+                if matches!(player, PlayerCell::Unrevealed | PlayerCell::Question) && !map.frontier.contains_key(&coord)
+                {
+                    if flag_outside {
+                        to_flag.push(coord);
+                    } else {
+                        to_reveal.push(coord);
+                    }
+                }
+            }
+        }
+
+        let mut mutated = false;
+        for coord in to_flag {
+            if matches!(
+                board.apply(coord, CellAction::SetMark(CellMark::Flagged)),
+                Ok(StepOutcome::Updated { .. })
+            ) {
+                mutated = true;
+            }
+        }
+        for coord in to_reveal {
+            if !matches!(board.status(), GameStatus::Playing { .. }) {
+                break;
+            }
+            #[cfg(feature = "pattern")]
+            let applied = matches!(board.apply(coord, CellAction::Reveal), Ok(StepOutcome::Updated { .. }));
+            #[cfg(not(feature = "pattern"))]
+            let applied = board.flood_fill(coord).unwrap_or(0) > 0;
+            if applied {
+                mutated = true;
+            }
+        }
+        mutated
     }
 
     fn flush_board_delta(&mut self) {

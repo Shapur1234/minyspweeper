@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
     <title>Minysweeper</title>
     <base data-trunk-public-url />
     <link data-trunk rel="copy-file" href="coi-serviceworker.js" />
@@ -11,9 +14,17 @@
     <style>
       html,
       body {
+        width: 100%;
         height: 100%;
+        height: 100dvh;
         margin: 0;
+        padding: 0;
         overflow: hidden;
+        overscroll-behavior: none;
+        touch-action: manipulation;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
       }
     </style>
   </head>
@@ -23,7 +34,7 @@
       rel="rust"
       href="Cargo.toml"
       data-wasm-opt="3"
-      data-wasm-opt-params="--enable-threads --enable-bulk-memory --enable-bulk-memory-opt --enable-simd --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue"
+      data-wasm-opt-params="--strip-debug --strip-producers --enable-threads --enable-bulk-memory --enable-bulk-memory-opt --enable-simd --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue"
       data-bindgen-target="web"
       data-bin="minysweeper_gui"
     />

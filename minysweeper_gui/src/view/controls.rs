@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, BoxShadow, Context, Corners, CursorStyle, DispatchPhase, Div, Edges, Element,
     ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Style, Window, div, point, prelude::*, px,
-    quad, size,
+    quad, relative, size,
 };
 
 #[cfg(any(feature = "pattern", feature = "solver"))]
@@ -99,6 +99,22 @@ pub(crate) fn badge_pill(label: impl Into<SharedString>, variant: BadgeVariant, 
         .child(label.into())
 }
 
+/// Horizontal sizing mode for action buttons
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ButtonWidth {
+    Auto,
+    #[cfg(feature = "pattern")]
+    Fixed(f32),
+    Fill,
+}
+
+/// Horizontal sizing mode for [`slider_control`]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SliderWidth {
+    Fixed(f32),
+    Fill,
+}
+
 /// Styled push button dispatching `message` on click when enabled, with an optional leading icon
 #[allow(clippy::too_many_arguments, reason = "compact reusable GPUI button constructor")]
 pub(crate) fn action_button_with_icon(
@@ -109,7 +125,7 @@ pub(crate) fn action_button_with_icon(
     pad_x: f32,
     pad_y: f32,
     font_size: f32,
-    min_width: Option<f32>,
+    width: ButtonWidth,
     message: Option<Message>,
     theme: AppTheme,
     cx: &mut Context<MinysweeperView>,
@@ -138,8 +154,11 @@ pub(crate) fn action_button_with_icon(
     }
     button = button.child(label.into());
 
-    if let Some(width) = min_width {
-        button = button.w(px(width));
+    match width {
+        ButtonWidth::Auto => {}
+        #[cfg(feature = "pattern")]
+        ButtonWidth::Fixed(w) => button = button.w(px(w)),
+        ButtonWidth::Fill => button = button.w_full(),
     }
 
     if let Some(msg) = message {
@@ -164,13 +183,13 @@ pub(crate) fn action_button(
     pad_x: f32,
     pad_y: f32,
     font_size: f32,
-    min_width: Option<f32>,
+    width: ButtonWidth,
     message: Option<Message>,
     theme: AppTheme,
     cx: &mut Context<MinysweeperView>,
 ) -> AnyElement {
     action_button_with_icon(
-        id, None, label, variant, pad_x, pad_y, font_size, min_width, message, theme, cx,
+        id, None, label, variant, pad_x, pad_y, font_size, width, message, theme, cx,
     )
 }
 
@@ -255,7 +274,8 @@ pub(crate) fn slider_control(
     value: u16,
     min: u16,
     max: u16,
-    track_width: f32,
+    track_width: SliderWidth,
+    touch_friendly: bool,
     theme: AppTheme,
     view: Entity<MinysweeperView>,
     to_message: fn(u16) -> Message,
@@ -266,6 +286,7 @@ pub(crate) fn slider_control(
         min,
         max,
         track_width,
+        touch_friendly,
         theme,
         view,
         to_message,
@@ -278,7 +299,8 @@ struct SliderElement {
     value: u16,
     min: u16,
     max: u16,
-    track_width: f32,
+    track_width: SliderWidth,
+    touch_friendly: bool,
     theme: AppTheme,
     view: Entity<MinysweeperView>,
     to_message: fn(u16) -> Message,
@@ -304,9 +326,19 @@ impl Element for SliderElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-        style.size.width = px(self.track_width).into();
-        style.size.height = px(22.0).into();
-        style.flex_shrink = 0.0;
+        match self.track_width {
+            SliderWidth::Fixed(width) => {
+                style.size.width = px(width).into();
+                style.flex_shrink = 0.0;
+            }
+            SliderWidth::Fill => {
+                style.size.width = relative(1.0).into();
+                style.min_size.width = px(48.0).into();
+                style.flex_grow = 1.0;
+                style.flex_shrink = 1.0;
+            }
+        }
+        style.size.height = px(if self.touch_friendly { 30.0 } else { 22.0 }).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -350,15 +382,15 @@ impl Element for SliderElement {
         }
         .clamp(0.0, 1.0);
 
-        let track_h = px(6.0);
-        let thumb_d = px(14.0);
+        let track_h = px(if self.touch_friendly { 7.0 } else { 6.0 });
+        let thumb_d = px(if self.touch_friendly { 18.0 } else { 14.0 });
         let center_y = bounds.origin.y + bounds.size.height * 0.5;
         let track_y = center_y - track_h * 0.5;
         let fill_w = px(f32::from(bounds.size.width) * ratio);
 
         window.paint_quad(quad(
             Bounds::new(point(bounds.origin.x, track_y), size(bounds.size.width, track_h)),
-            Corners::all(px(3.0)),
+            Corners::all(px(3.5)),
             self.theme.tile,
             Edges::all(px(0.0)),
             gpui::transparent_black(),
@@ -368,7 +400,7 @@ impl Element for SliderElement {
         if f32::from(fill_w) > 0.5 {
             window.paint_quad(quad(
                 Bounds::new(point(bounds.origin.x, track_y), size(fill_w, track_h)),
-                Corners::all(px(3.0)),
+                Corners::all(px(3.5)),
                 self.theme.primary,
                 Edges::all(px(0.0)),
                 gpui::transparent_black(),
@@ -379,9 +411,10 @@ impl Element for SliderElement {
         let max_thumb_travel = (f32::from(bounds.size.width) - f32::from(thumb_d)).max(0.0);
         let thumb_x = bounds.origin.x + px(max_thumb_travel * ratio);
         let thumb_y = center_y - thumb_d * 0.5;
+        let thumb_radius = thumb_d * 0.5;
         window.paint_quad(quad(
             Bounds::new(point(thumb_x, thumb_y), size(thumb_d, thumb_d)),
-            Corners::all(px(7.0)),
+            Corners::all(thumb_radius),
             self.theme.panel,
             Edges::all(px(2.0)),
             self.theme.strong_tint(self.theme.primary),

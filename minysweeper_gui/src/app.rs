@@ -27,6 +27,32 @@ pub(crate) enum Screen {
     Game(BoardView),
 }
 
+/// Primary click/tap action mode on the game board (enables flagging on touchscreens)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TapMode {
+    #[default]
+    Reveal,
+    Flag,
+}
+
+impl TapMode {
+    pub(crate) const fn toggled(self) -> Self {
+        match self {
+            Self::Reveal => Self::Flag,
+            Self::Flag => Self::Reveal,
+        }
+    }
+}
+
+/// Primary tap action inside the pattern editor grid (enables editing actions on touchscreens)
+#[cfg(feature = "pattern")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EditorTapMode {
+    #[default]
+    Predicate,
+    Action,
+}
+
 /// Flat O(1) probability cache for the active board
 #[cfg(feature = "solver")]
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -84,6 +110,7 @@ pub(crate) struct Minysweeper {
     pub(crate) completed_request_id: u64,
     pub(crate) setup: GameSetup,
     pub(crate) screen: Screen,
+    pub(crate) tap_mode: TapMode,
     pub(crate) notice: Option<String>,
     #[cfg(feature = "pattern")]
     pub(crate) builtins: BuiltinSettings,
@@ -91,6 +118,8 @@ pub(crate) struct Minysweeper {
     pub(crate) user_rules: Vec<UserRuleSummary>,
     #[cfg(feature = "pattern")]
     pub(crate) editor: PatternEditor,
+    #[cfg(feature = "pattern")]
+    pub(crate) editor_tap_mode: EditorTapMode,
     #[cfg(feature = "pattern")]
     pub(crate) next_rule_id: usize,
     #[cfg(feature = "pattern")]
@@ -104,6 +133,8 @@ pub(crate) struct Minysweeper {
     #[cfg(feature = "solver")]
     pub(crate) show_probabilities: bool,
     #[cfg(feature = "solver")]
+    pub(crate) auto_solve_certain: bool,
+    #[cfg(feature = "solver")]
     pub(crate) cached_probabilities: ProbabilityGrid,
 }
 
@@ -113,6 +144,7 @@ pub(crate) enum Shortcut {
     Confirm,
     Back,
     Restart,
+    ToggleTapMode,
     #[cfg(feature = "solver")]
     ToggleProbabilities,
     #[cfg(feature = "pattern")]
@@ -128,6 +160,7 @@ pub(crate) enum Message {
     ApplyPreset(Preset),
     StartGame,
     ReturnToMenu,
+    SetTapMode(TapMode),
     Reveal(Coord),
     CycleMark(Coord),
     ChordTile(Coord),
@@ -135,6 +168,8 @@ pub(crate) enum Message {
     KeyShortcut(Shortcut),
     #[cfg(feature = "solver")]
     ToggleProbabilities(bool),
+    #[cfg(feature = "solver")]
+    ToggleAutoSolveCertain(bool),
     #[cfg(feature = "pattern")]
     SetBuiltinAuto {
         rule: BuiltinRule,
@@ -149,6 +184,8 @@ pub(crate) enum Message {
     RunBuiltin(BuiltinRule),
     #[cfg(feature = "pattern")]
     TogglePatternsSidebar,
+    #[cfg(feature = "pattern")]
+    SetEditorTapMode(EditorTapMode),
     #[cfg(feature = "pattern")]
     SetEditorWidth(u8),
     #[cfg(feature = "pattern")]
@@ -206,6 +243,7 @@ impl Minysweeper {
             completed_request_id: 0,
             setup: GameSetup::default(),
             screen: Screen::Menu,
+            tap_mode: TapMode::default(),
             notice: None,
             #[cfg(feature = "pattern")]
             builtins: BuiltinSettings::default(),
@@ -213,6 +251,8 @@ impl Minysweeper {
             user_rules,
             #[cfg(feature = "pattern")]
             editor: PatternEditor::default(),
+            #[cfg(feature = "pattern")]
+            editor_tap_mode: EditorTapMode::default(),
             #[cfg(feature = "pattern")]
             next_rule_id,
             #[cfg(feature = "pattern")]
@@ -225,6 +265,8 @@ impl Minysweeper {
             cached_match_counts: RuleMatchCounts::default(),
             #[cfg(feature = "solver")]
             show_probabilities: false,
+            #[cfg(feature = "solver")]
+            auto_solve_certain: false,
             #[cfg(feature = "solver")]
             cached_probabilities: ProbabilityGrid::default(),
         }
@@ -252,6 +294,7 @@ impl Minysweeper {
             }
             Message::StartGame => self.start_game(),
             Message::ReturnToMenu => self.return_to_menu(),
+            Message::SetTapMode(mode) => self.tap_mode = mode,
             Message::Reveal(coord) => self.handle_reveal(coord),
             Message::CycleMark(coord) => self.handle_cycle_mark(coord),
             Message::ChordTile(coord) => self.handle_chord(coord),
@@ -259,6 +302,8 @@ impl Minysweeper {
             Message::KeyShortcut(shortcut) => self.handle_shortcut(shortcut),
             #[cfg(feature = "solver")]
             Message::ToggleProbabilities(enabled) => self.set_probabilities_enabled(enabled),
+            #[cfg(feature = "solver")]
+            Message::ToggleAutoSolveCertain(enabled) => self.set_auto_solve_certain(enabled),
             Message::Engine(event) => self.handle_engine_event(event),
             #[cfg(feature = "pattern")]
             other => self.update_pattern_message(other),
@@ -294,6 +339,11 @@ impl Minysweeper {
                     self.start_game();
                 }
             }
+            Shortcut::ToggleTapMode => {
+                if matches!(self.screen, Screen::Game(_)) {
+                    self.tap_mode = self.tap_mode.toggled();
+                }
+            }
             #[cfg(feature = "solver")]
             Shortcut::ToggleProbabilities => {
                 if matches!(self.screen, Screen::Game(_)) {
@@ -316,6 +366,12 @@ impl Minysweeper {
             self.cached_probabilities.clear();
         }
         self.send(EngineCommand::SetProbabilitiesEnabled(enabled));
+    }
+
+    #[cfg(feature = "solver")]
+    fn set_auto_solve_certain(&mut self, enabled: bool) {
+        self.auto_solve_certain = enabled;
+        self.send(EngineCommand::SetAutoSolveCertain(enabled));
     }
 
     fn start_game(&mut self) {
@@ -493,6 +549,7 @@ impl Minysweeper {
                 }
             }
             Message::TogglePatternsSidebar => self.show_patterns = !self.show_patterns,
+            Message::SetEditorTapMode(mode) => self.editor_tap_mode = mode,
             Message::AddUserRule => self.handle_add_user_rule(),
             Message::ToggleUserRuleAuto { id, enabled } => {
                 if let Some(entry) = self.user_rules.iter_mut().find(|entry| entry.id == id) {
@@ -1350,5 +1407,87 @@ mod tests {
         app.update(Message::KeyShortcut(Shortcut::Back));
         pump_engine(&mut app);
         assert_eq!(app.screen, Screen::Menu);
+    }
+
+    #[test]
+    fn test_tap_mode_and_editor_tap_mode_transitions() {
+        let mut app = Minysweeper::boot();
+        assert_eq!(app.tap_mode, TapMode::Reveal);
+
+        // Shortcut is ignored on Menu
+        app.update(Message::KeyShortcut(Shortcut::ToggleTapMode));
+        assert_eq!(app.tap_mode, TapMode::Reveal);
+
+        app.update(Message::StartGame);
+        pump_engine(&mut app);
+        app.update(Message::KeyShortcut(Shortcut::ToggleTapMode));
+        assert_eq!(app.tap_mode, TapMode::Flag);
+
+        app.update(Message::SetTapMode(TapMode::Reveal));
+        assert_eq!(app.tap_mode, TapMode::Reveal);
+
+        #[cfg(feature = "pattern")]
+        {
+            assert_eq!(app.editor_tap_mode, EditorTapMode::Predicate);
+            app.update(Message::SetEditorTapMode(EditorTapMode::Action));
+            assert_eq!(app.editor_tap_mode, EditorTapMode::Action);
+        }
+    }
+
+    #[cfg(feature = "pattern")]
+    #[test]
+    fn test_builtin_and_standard_patterns_are_not_highlighted_by_default() {
+        let app = Minysweeper::boot();
+        assert!(!app.builtins.flood.highlight);
+        assert!(!app.builtins.chord.highlight);
+        assert!(!app.builtins.flag_mines.highlight);
+        assert_ne!(app.user_rules.len(), 0);
+        assert!(app.user_rules.iter().all(|rule| !rule.highlight));
+    }
+
+    #[cfg(feature = "solver")]
+    #[test]
+    fn test_auto_solve_certain_flags_100_and_reveals_0_only_when_probabilities_shown() {
+        let mut app = Minysweeper::boot();
+        #[cfg(feature = "pattern")]
+        {
+            app.update(Message::SetBuiltinAuto {
+                rule: BuiltinRule::FloodFill,
+                enabled: false,
+            });
+            app.update(Message::SetBuiltinAuto {
+                rule: BuiltinRule::Chord,
+                enabled: false,
+            });
+            app.update(Message::SetBuiltinAuto {
+                rule: BuiltinRule::FlagClearMines,
+                enabled: false,
+            });
+        }
+
+        // 5x5 board with a single mine at (0, 0).
+        // Revealing (4, 4) reveals 0; with FloodFill disabled, only (4, 4) is revealed,
+        // so its neighbors (3,3), (4,3), (3,4) are 0% safe!
+        let mut board = Board::from_mines(dims(5, 5), [coord(0, 0)]).unwrap();
+        board.apply(coord(4, 4), CellAction::Reveal).unwrap();
+        load_board(&mut app, board);
+
+        // Enabling auto-solve while show_probabilities is false must NOT mutate the board
+        app.update(Message::ToggleAutoSolveCertain(true));
+        pump_engine(&mut app);
+        let Screen::Game(view) = &app.screen else {
+            panic!("expected Game screen");
+        };
+        assert_eq!(view.get(coord(3, 4)), TileVisual::Unrevealed);
+        assert_eq!(view.get(coord(0, 0)), TileVisual::Unrevealed);
+
+        // Enabling show_probabilities activates auto-solve: cascades 0% reveals & flags 100% mine at (0, 0) -> Won
+        app.update(Message::ToggleProbabilities(true));
+        pump_engine(&mut app);
+        let Screen::Game(view) = &app.screen else {
+            panic!("expected Game screen");
+        };
+        assert_eq!(view.outcome, Some(GameOutcome::Won));
+        assert_eq!(view.get(coord(0, 0)), TileVisual::WonFlag);
     }
 }
